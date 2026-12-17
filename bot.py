@@ -191,4 +191,87 @@ async def process_single_session(session_path: Path) -> dict:
     return summary
 
 
-async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
+async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "👋 **Session Cleaner Bot Ready!**\n\n"
+        "Ek `.zip` file bhejo jisme `.session` files hon.\n"
+        "Bot har session me:\n"
+        "• `@patrickstarsrobot` ko `/start` karega\n"
+        "• `@eternalsportal` ko bacha ke rakhega (aur zaroorat padne par join bhi karega)\n"
+        "• Baaki Channels/GCs leave karega, baaki Bots block karega, aur DMs apni side se delete karega.",
+        parse_mode="Markdown",
+    )
+
+
+async def handle_zip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    doc = update.message.document
+    if not doc or not (doc.file_name or "").lower().endswith(".zip"):
+        await update.message.reply_text("⚠️ Kripya ek valid `.zip` file bhejein jisme `.session` files hon.")
+        return
+
+    status_msg = await update.message.reply_text("📥 ZIP download aur extract ho rahi hai...")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="tg_sessions_"))
+    zip_path = tmp_dir / "sessions.zip"
+    extract_dir = tmp_dir / "extracted"
+    extract_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        tg_file = await doc.get_file()
+        await tg_file.download_to_drive(custom_path=str(zip_path))
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(extract_dir)
+
+        session_files = sorted(extract_dir.rglob("*.session"))
+        if not session_files:
+            await status_msg.edit_text("❌ ZIP ke andar koi `.session` file nahi mili.")
+            return
+
+        await status_msg.edit_text(f"🔍 Total **{len(session_files)}** sessions mile. Ek-ek karke process ho rahe hain...")
+
+        results_lines = []
+        for idx, s_file in enumerate(session_files, start=1):
+            await status_msg.edit_text(
+                f"⚙️ Processing `{idx}/{len(session_files)}`: `{s_file.name}`..."
+            )
+            res = await process_single_session(s_file)
+            if res["status"] == "ok":
+                bot_icon = "✅" if res["bot_started"] else "⚠️"
+                results_lines.append(
+                    f"✅ `{res['session']}` | Bot {bot_icon} | Left: {res['left_chats']} | "
+                    f"Blocked: {res['blocked_bots']} | DMs: {res['deleted_dms']}"
+                )
+            else:
+                results_lines.append(
+                    f"❌ `{res['session']}` — {res['status']}: {res['error']}"
+                )
+
+        final_report = "📊 **Cleaning Complete!**\n\n" + "\n".join(results_lines)
+        if len(final_report) > 4000:
+            for i in range(0, len(final_report), 4000):
+                await update.message.reply_text(final_report[i : i + 4000], parse_mode="Markdown")
+        else:
+            await status_msg.edit_text(final_report, parse_mode="Markdown")
+
+    except Exception as e:
+        logger.exception("Error processing zip")
+        await status_msg.edit_text(f"❌ Error: `{e}`", parse_mode="Markdown")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def main() -> None:
+    if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN" or not API_ID or not API_HASH:
+        raise RuntimeError("BOT_TOKEN, API_ID, aur API_HASH environment variables set karo.")
+
+    app = Application.builder().token(BOT_TOKEN).concurrent_updates(False).build()
+    app.add_handler(CommandHandler("start", start_cmd))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_zip))
+
+    logger.info("Bot polling started...")
+    app.run_polling(drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
