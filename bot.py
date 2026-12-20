@@ -17,12 +17,12 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN")
 API_ID = int(os.environ.get("API_ID", "0"))
 API_HASH = os.environ.get("API_HASH", "YOUR_API_HASH")
 
-# Allowed targets (lowercase without @)
-ALLOWED_CHANNEL = "eternalsportal"
-ALLOWED_BOT = "patrickstarsrobot"
+# Keep these if present (lowercase without @)
+KEEP_CHANNEL = "eternalsportal"
+KEEP_BOT = "patrickstarsrobot"
 
-# Agar kisi session me @eternalsportal joined nahi hai to auto-join karna ho to True rakho
-AUTO_JOIN_ALLOWED_CHANNEL = True
+# Agar kisi session me @eternalsportal nahi hai to auto-join karna ho to True rakho
+AUTO_JOIN_KEEP_CHANNEL = True
 # ----------------------------------------
 
 logging.basicConfig(
@@ -32,44 +32,20 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def is_allowed_entity(entity) -> bool:
+def should_keep_entity(entity) -> bool:
     username = (getattr(entity, "username", None) or "").lower().lstrip("@")
     if isinstance(entity, types.Channel):
-        return username == ALLOWED_CHANNEL
+        return username == KEEP_CHANNEL
     if isinstance(entity, types.User) and getattr(entity, "bot", False):
-        return username == ALLOWED_BOT
+        return username == KEEP_BOT
     return False
 
 
-async def ensure_allowed_bot_started(client: TelegramClient, bot_username: str) -> bool:
+async def ensure_keep_channel(client: TelegramClient, channel_username: str) -> bool:
     """
-    Resolves the allowed bot and sends /start so it is started in the session.
+    Ensures @eternalsportal is joined if enabled. Does NOT touch or start @patrickstarsrobot.
     """
-    try:
-        bot_entity = await client.get_entity(bot_username)
-        await client.send_message(bot_entity, "/start")
-        await asyncio.sleep(0.5)
-        return True
-    except FloodWaitError as fw:
-        await asyncio.sleep(fw.seconds + 1)
-        try:
-            bot_entity = await client.get_entity(bot_username)
-            await client.send_message(bot_entity, "/start")
-            await asyncio.sleep(0.5)
-            return True
-        except Exception as e:
-            logger.warning(f"Retry failed for @{bot_username}: {e}")
-            return False
-    except Exception as e:
-        logger.warning(f"Could not start @{bot_username}: {e}")
-        return False
-
-
-async def ensure_allowed_channel_joined(client: TelegramClient, channel_username: str) -> bool:
-    """
-    Ensures the allowed channel is joined if AUTO_JOIN_ALLOWED_CHANNEL is enabled.
-    """
-    if not AUTO_JOIN_ALLOWED_CHANNEL:
+    if not AUTO_JOIN_KEEP_CHANNEL:
         return False
     try:
         ch_entity = await client.get_entity(channel_username)
@@ -80,20 +56,19 @@ async def ensure_allowed_channel_joined(client: TelegramClient, channel_username
         await asyncio.sleep(fw.seconds + 1)
         return False
     except Exception as e:
-        logger.warning(f"Could not join @{channel_username}: {e}")
+        logger.warning(f"Could not ensure @{channel_username}: {e}")
         return False
 
 
 async def process_single_session(session_path: Path) -> dict:
     """
-    Logs into a single Telethon .session file, ensures allowed bot/channel,
-    cleans other channels/GCs, blocks other bots, and deletes DMs from own side.
+    Logs into a single Telethon .session file, keeps @eternalsportal and existing
+    @patrickstarsrobot (without starting it anywhere), leaves other channels/GCs,
+    blocks other bots, and deletes DMs from own side.
     """
     summary = {
         "session": session_path.name,
         "status": "ok",
-        "bot_started": False,
-        "channel_ensured": False,
         "left_chats": 0,
         "blocked_bots": 0,
         "deleted_dms": 0,
@@ -109,11 +84,8 @@ async def process_single_session(session_path: Path) -> dict:
             summary["error"] = "Session not authorized / expired"
             return summary
 
-        # 1. Start allowed bot & ensure allowed channel
-        summary["bot_started"] = await ensure_allowed_bot_started(client, ALLOWED_BOT)
-        summary["channel_ensured"] = await ensure_allowed_channel_joined(client, ALLOWED_CHANNEL)
+        await ensure_keep_channel(client, KEEP_CHANNEL)
 
-        # 2. Fetch all dialogs and clean everything except allowed targets
         dialogs = await client.get_dialogs()
 
         for dialog in dialogs:
@@ -125,8 +97,8 @@ async def process_single_session(session_path: Path) -> dict:
             if isinstance(entity, types.User) and getattr(entity, "is_self", False):
                 continue
 
-            # Skip allowed channel or allowed bot
-            if is_allowed_entity(entity):
+            # Keep @eternalsportal and existing @patrickstarsrobot untouched
+            if should_keep_entity(entity):
                 continue
 
             try:
@@ -196,8 +168,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "👋 **Session Cleaner Bot Ready!**\n\n"
         "Ek `.zip` file bhejo jisme `.session` files hon.\n"
         "Bot har session me:\n"
-        "• `@patrickstarsrobot` ko `/start` karega\n"
-        "• `@eternalsportal` ko bacha ke rakhega (aur zaroorat padne par join bhi karega)\n"
+        "• `@eternalsportal` ko bachayega\n"
+        "• `@patrickstarsrobot` jis ID me hai usme rehne dega (kisi me force start nahi karega)\n"
         "• Baaki Channels/GCs leave karega, baaki Bots block karega, aur DMs apni side se delete karega.",
         parse_mode="Markdown",
     )
@@ -237,9 +209,8 @@ async def handle_zip(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             )
             res = await process_single_session(s_file)
             if res["status"] == "ok":
-                bot_icon = "✅" if res["bot_started"] else "⚠️"
                 results_lines.append(
-                    f"✅ `{res['session']}` | Bot {bot_icon} | Left: {res['left_chats']} | "
+                    f"✅ `{res['session']}` — Left: {res['left_chats']} | "
                     f"Blocked: {res['blocked_bots']} | DMs: {res['deleted_dms']}"
                 )
             else:
